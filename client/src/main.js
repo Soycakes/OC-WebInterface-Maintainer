@@ -175,7 +175,7 @@ async function refreshTargets() {
 async function fetchStock() {
   const res = await fetch(`/api/stock/${networkId}`)
   const rows = await res.json()
-  stock = Object.fromEntries(rows.map(r => [r.label, r.count]))
+  Object.assign(stock, Object.fromEntries(rows.map(r => [r.label, r.count])))
 }
 
 async function fetchRegistry() {
@@ -993,6 +993,7 @@ function renderNetworkBar() {
 
   document.getElementById('network-select').onchange = async (e) => {
     networkId = e.target.value
+    stock = {}
     await Promise.all([fetchTargets(), fetchStock()])
     render()
   }

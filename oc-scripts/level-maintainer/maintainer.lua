@@ -16,7 +16,6 @@ local lastBody = nil
 
 local lastCycleStatus = { crafting = {}, requested = {}, failed = {} }
 local cachedStock = {}
-local sentStock = {}
 
 local gpu = component.isAvailable("gpu") and component.gpu or nil
 local screenW, screenH = 50, 16
@@ -109,22 +108,16 @@ local function post(path, body)
 end
 
 local function sync()
-  local changes = {}
-  for label, count in pairs(cachedStock) do
-    if sentStock[label] ~= count then changes[label] = count end
-  end
   local body = post("/api/sync", {
     network_id = cfg.network_id,
-    stock = next(changes) and changes or nil,
+    stock = next(cachedStock) and cachedStock or nil,
     status = lastCycleStatus,
   })
-  for label, count in pairs(changes) do sentStock[label] = count end
   if body == lastBody then return end
   local result = json.decode(body)
   if type(result) ~= "table" or type(result.targets) ~= "table" then
     error("bad response: " .. body:sub(1, 60), 0)
   end
-  if result.resend_stock then sentStock = {} end
   lastBody = body
   items, fluids = {}, {}
   for _, t in ipairs(result.targets) do
@@ -154,7 +147,7 @@ local function stock()
   end
   local counts = ae2.getItemCounts(itemLabels)
   if next(fluidLabels) then
-    local fluidCounts = ae2.getFluidCounts()
+    local fluidCounts = ae2.getFluidCounts(fluidLabels)
     for label in pairs(fluidLabels) do counts[label] = fluidCounts[label] or 0 end
   end
   return counts
@@ -177,7 +170,7 @@ local function cycle()
   if debugEnabled then ae2.resetQueryCount() end
   local startTime = debugEnabled and computer.uptime() or nil
   cachedStock = stock()
-  local active = ae2.crafting()
+  local active, freeCpus = ae2.crafting()
   local cycleRequested = {}
   local cycleFailed = {}
   local cycleHeld = {}
@@ -196,14 +189,20 @@ local function cycle()
 
   for _, kind in ipairs({ { items, "" }, { fluids, " mB" } }) do
     for label, target in pairs(kind[1]) do
-      if not active[label] and not held(label, target) then
-        local batch = target.batch_size or 1
-        local ok, msg = ae2.request(label, target.threshold, batch, cachedStock[label], kind[2])
-        if ok then
-          cycleRequested[label] = batch
-          ae2.clearCraftingCache()
-        elseif msg then
-          cycleFailed[label] = msg
+      local below = target.threshold == nil or (cachedStock[label] or 0) < target.threshold
+      if below and not active[label] and not held(label, target) then
+        if freeCpus <= 0 then
+          cycleFailed[label] = label .. ": waiting for a free crafting CPU"
+        else
+          local batch = target.batch_size or 1
+          local ok, msg = ae2.request(label, batch, kind[2])
+          if ok then
+            cycleRequested[label] = batch
+            freeCpus = freeCpus - 1
+            ae2.clearCraftingCache()
+          elseif msg then
+            cycleFailed[label] = msg
+          end
         end
       end
     end
@@ -224,7 +223,12 @@ end
 local function mainLoop()
   trySync()
   while true do
-    cycle()
+    local ok, err = pcall(cycle)
+    if not ok then
+      log("cycle failed: " .. tostring(err))
+      drawScreen({}, {}, {})
+      logBuffer = {}
+    end
     os.sleep(currentSleep)
   end
 end

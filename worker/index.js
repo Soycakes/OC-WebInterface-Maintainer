@@ -121,7 +121,7 @@ export class Maintainer extends DurableObject {
     super(ctx, env)
     this.db = openDatabase(ctx.storage)
     this.stock = {}
-    this.lastStatus = {}
+    this.lastState = {}
     this.lastSync = {}
     this.syncReply = {}
   }
@@ -261,14 +261,13 @@ export class Maintainer extends DurableObject {
     if (this.lastSync[network_id] && now - this.lastSync[network_id] < 2000) return empty(429)
     this.lastSync[network_id] = now
 
-    const resend = !(network_id in this.lastStatus)
-    const statusText = JSON.stringify(status)
-    if (stock) Object.assign(this.stock[network_id] ??= {}, stock)
-    if (stock || statusText !== this.lastStatus[network_id]) {
-      this.lastStatus[network_id] = statusText
+    const targetsChanged = !(network_id in this.syncReply)
+    const state = JSON.stringify([stock, status])
+    if (stock) this.stock[network_id] = stock
+    if (targetsChanged || state !== this.lastState[network_id]) {
+      this.lastState[network_id] = state
       this.broadcast({ type: 'stock', network_id, stock: stock ?? {}, status })
     }
-    if (resend) return json({ ...this.syncBody(network_id), resend_stock: true })
     this.syncReply[network_id] ??= JSON.stringify(this.syncBody(network_id))
     return new Response(this.syncReply[network_id], { headers: { 'Content-Type': 'application/json' } })
   }
